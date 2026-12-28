@@ -62,12 +62,12 @@ async function sync(){
   try{
     const {data:{session}}=await sb.auth.getSession();if(!session)return false;
     const uid=session.user.id;if(meta.uid!==uid){meta.uid=uid;meta.base=null;meta.dirty=true}
-    const {data,error}=await sb.from("user_data").select().maybeSingle();if(error)throw error;
+    const {data,error}=await sb.from("kelimeavi_data").select().maybeSingle();if(error)throw error;
     if(data&&data.stamp!==meta.base){
       if(meta.dirty)merge(data.data.decks);else decks=data.data.decks;
       Object.assign(meta.days,data.data.days);meta.base=data.stamp}
     if(!data||meta.dirty){const stamp=Date.now(),sent=JSON.stringify({decks,days:meta.days});
-      const {error}=await sb.from("user_data").upsert({user_id:uid,data:JSON.parse(sent),stamp});if(error)throw error;
+      const {error}=await sb.from("kelimeavi_data").upsert({user_id:uid,data:JSON.parse(sent),stamp});if(error)throw error;
       meta.base=stamp;meta.dirty=sent!==JSON.stringify({decks,days:meta.days})}
     await persist();return true;
   }finally{busy=false}
@@ -106,7 +106,7 @@ function cloud(){
     out.textContent="Bağlanıyor…";
     try{localStorage.setItem("sb",JSON.stringify({url:url.value.trim(),key:key.value.trim()}));
       if(!client())throw Error("Supabase yüklenemedi");
-      if(fn){const {error}=await sb.auth[fn]({email:mail.value,password:pw.value});if(error)throw error}
+      if(fn){const {error}=await sb.auth[fn]({email:mail.value,password:pw.value,options:{emailRedirectTo:location.href.split("#")[0]}});if(error)throw error}
       out.textContent=await sync()?"Eşitlendi ✓":"Giriş gerekli. Kayıt olduysan e-postanı onayla.";
     }catch(e){out.textContent="Olmadı: "+e.message}
   }
