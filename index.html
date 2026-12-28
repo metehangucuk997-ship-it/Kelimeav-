@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kelime Avı</title>
+<meta name="claude:search" content="Türkçe konuşanlar için İngilizce kelime oyunu. Oyuncu gösterilen kelimenin anlamını dört seçenekten bulur, puan ve seri toplar. Desteler ve kartlar oluşturulur, Anki .txt dosyası içe aktarılır. Sade bir flashcard oyunu.">
+<style>
+:root{--bg:#e8f1ff;--card:#fff;--ink:#14285a;--soft:#52628c;--line:#b9cdf2;--go:#137a4b;--no:#b3261e;--sun:#ffd23f;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101a36;--card:#1b284d;--ink:#eef3ff;--soft:#a9b7dc;--line:#34477d;--go:#5fd49a;--no:#ff8a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101a36;--card:#1b284d;--ink:#eef3ff;--soft:#a9b7dc;--line:#34477d;--go:#5fd49a;--no:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:28rem;margin:auto;padding:1.25rem}
+header{display:flex;justify-content:space-between;color:var(--soft)}
+.word{background:var(--card);border-bottom:.5rem solid var(--sun);border-radius:1rem;text-align:center;padding:2.5rem 1rem;margin:1rem 0}
+.word b{display:block;font-size:2.6rem;overflow-wrap:anywhere}
+button{display:block;width:100%;margin:.6rem 0;padding:.9rem;font:inherit;font-size:1.1rem;background:var(--card);color:var(--ink);border:2px solid var(--line);border-radius:.8rem;cursor:pointer}
+button.ok{border-color:var(--go);color:var(--go);font-weight:700}
+button.bad{border-color:var(--no);color:var(--no)}
+button:disabled{cursor:default}
+#msg{min-height:1.5em;text-align:center}
+input,textarea,select{width:100%;font:inherit;margin:.3rem 0;padding:.7rem;background:var(--card);color:var(--ink);border:2px solid var(--line);border-radius:.6rem}
+.row{display:flex;gap:.5rem}.row>button:first-child{flex:1}.row>button+button{width:auto}
+.card{display:flex;gap:.5rem;align-items:center;border-bottom:1px solid var(--line)}.card span{flex:1;overflow-wrap:anywhere}.card button{width:auto;padding:.4rem .7rem}
+h1,h2{margin:.5rem 0}small{color:var(--soft)}
+html,body{height:100%;overflow:hidden}
+main{height:100%;display:flex;flex-direction:column;padding:.6rem 1rem;overflow:auto}
+h1{font-size:1.3rem;margin:.2rem 0}h2{font-size:1rem}p{margin:.25rem 0}
+button{margin:.2rem 0;padding:.55rem;font-size:1rem}input,select{padding:.5rem;margin:.2rem 0}
+.word{padding:.8rem;margin:.4rem 0}.word b{font-size:1.8rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:.4rem;flex-shrink:0}.grid button{margin:0;overflow-wrap:anywhere}
+.tabs{display:flex;gap:.3rem}.tabs button{font-size:.85rem}button.on{background:var(--sun);color:#14285a}
+.list{flex:1;min-height:6rem;overflow:auto}.card input{width:auto}
+.pic{display:block;max-height:18vh;max-width:100%;margin:.2rem auto;border-radius:.6rem}.big{text-align:center;font-size:1.5rem}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const W=[["apple","elma"],["house","ev"],["water","su"],["book","kitap"],["friend","arkadaş"],["bread","ekmek"],["window","pencere"],["school","okul"],["bird","kuş"],["cheap","ucuz"],["busy","meşgul"],["to borrow","ödünç almak"],["weather","hava durumu"],["kitchen","mutfak"],["journey","yolculuk"],["to forget","unutmak"],["early","erken"],["heavy","ağır"],["cloud","bulut"],["to choose","seçmek"]];
+const app=document.getElementById("app");
+let decks=[{name:"Temel İngilizce",cards:W,best:0}],meta={days:{},dirty:false,base:null},warn="",db,sb,timer;
+const idb=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=m=>db.transaction("kv",m).objectStore("kv");
+async function load(){
+  try{const r=indexedDB.open("kelimeavi",1);r.onupgradeneeded=()=>r.result.createObjectStore("kv");db=await idb(r);
+    const x=await idb(store("readonly").get("state"));
+    if(x){decks=x.decks;meta=x.meta}else{const old=localStorage.getItem("decks");if(old)decks=JSON.parse(old)}
+  }catch(e){if(db){db=null;warn="Kayıt okunamadı; değişiklikler saklanmayacak."}else warn="Depolama kullanılamıyor."}
+}
+async function persist(){if(!db)return;try{await idb(store("readwrite").put({decks,meta},"state"))}catch(e){warn="Kaydedilemedi."}}
+function save(){meta.dirty=true;persist();clearTimeout(timer);timer=setTimeout(()=>sync().catch(()=>{}),2000)}
+function merge(remote){for(const r of remote){const d=getDeck(r.name);
+  for(const c of r.cards)if(!d.cards.some(x=>x[0]===c[0]&&x[1]===c[1]))d.cards.push(c);
+  d.best=Math.max(d.best||0,r.best||0);d.history=d.history||r.history}}
+function client(){const c=JSON.parse(localStorage.getItem("sb")||"null");if(c&&window.supabase)sb=supabase.createClient(c.url,c.key);return sb}
+let busy=false;
+async function sync(){
+  if(!sb||busy)return false;busy=true;
+  try{
+    const {data:{session}}=await sb.auth.getSession();if(!session)return false;
+    const uid=session.user.id;if(meta.uid!==uid){meta.uid=uid;meta.base=null;meta.dirty=true}
+    const {data,error}=await sb.from("user_data").select().maybeSingle();if(error)throw error;
+    if(data&&data.stamp!==meta.base){
+      if(meta.dirty)merge(data.data.decks);else decks=data.data.decks;
+      Object.assign(meta.days,data.data.days);meta.base=data.stamp}
+    if(!data||meta.dirty){const stamp=Date.now(),sent=JSON.stringify({decks,days:meta.days});
+      const {error}=await sb.from("user_data").upsert({user_id:uid,data:JSON.parse(sent),stamp});if(error)throw error;
+      meta.base=stamp;meta.dirty=sent!==JSON.stringify({decks,days:meta.days})}
+    await persist();return true;
+  }finally{busy=false}
+}
+const day=(n=0)=>new Date(Date.now()-n*864e5).toLocaleDateString("sv");
+function dayStreak(){let n=meta.days[day()]?0:1,c=0,miss=0;while(miss<2){if(meta.days[day(n++)]){c++;miss=0}else miss++}return c}
+function el(tag,text,parent=app,props={}){const e=Object.assign(document.createElement(tag),props);if(text)e.textContent=text;parent.append(e);return e}
+const btn=(t,f,p=app)=>el("button",t,p,{onclick:f});
+const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+function clear(title){app.innerHTML="";if(title)el("h1",title);if(warn)el("p",warn)}
+
+function home(msg){
+  clear("Kelime Avı");if(msg)el("p",msg);
+  el("small",`🔥 ${dayStreak()} günlük seri. Bugün ${meta.days[day()]||0}/20 kart.`);
+  const list=el("div","",app,{className:"list"});
+  decks.forEach(d=>btn(`${d.name} (${d.cards.length} kart, ${d.cards.filter(c=>!c[4]||c[4]<=Date.now()).length} tekrar)`,()=>deck(d),list));
+  const two=el("div","",app,{className:"grid"});
+  btn("🎲 Karışık tur",()=>{const cards=decks.flatMap(d=>d.cards);if(cards.length)quiz({name:"Karışık tur",virtual:true,cards})},two);
+  btn("📊 Haftalık rapor",report,two);
+  const n=el("input","",app,{placeholder:"Yeni deste adı"});
+  const r=el("div","",app,{className:"grid"});
+  btn("Deste oluştur",()=>{const name=n.value.trim();if(!name)return n.focus();const d=getDeck(name);save();deck(d,"Kartlar")},r);
+  btn("☁️ Eşitleme",cloud,r);
+  el("small",".txt içe aktar (yeni deste)");
+  const f=el("input","",app,{type:"file",accept:".txt,.tsv,text/plain"});
+  f.onchange=async()=>{const file=f.files[0];if(!file)return;
+    try{const x=importText(await file.text(),file.name.replace(/\.[^.]+$/,""));save();home(`${x.added} kart eklendi, ${x.skipped} satır atlandı.`)}
+    catch(e){home("Dosya okunamadı.")}};
+}
+function cloud(){
+  clear("Bulut eşitleme");btn("‹ Desteler",()=>home());
+  const c=JSON.parse(localStorage.getItem("sb")||"{}");
+  const field=(placeholder,value="",type="text")=>el("input","",app,{placeholder,value,type});
+  const url=field("Supabase Project URL",c.url),key=field("anon (public) key",c.key),mail=field("E-posta","","email"),pw=field("Şifre","","password"),out=el("p");
+  async function go(fn){
+    out.textContent="Bağlanıyor…";
+    try{localStorage.setItem("sb",JSON.stringify({url:url.value.trim(),key:key.value.trim()}));
+      if(!client())throw Error("Supabase yüklenemedi");
+      if(fn){const {error}=await sb.auth[fn]({email:mail.value,password:pw.value});if(error)throw error}
+      out.textContent=await sync()?"Eşitlendi ✓":"Giriş gerekli. Kayıt olduysan e-postanı onayla.";
+    }catch(e){out.textContent="Olmadı: "+e.message}
+  }
+  btn("Giriş yap",()=>go("signInWithPassword"));btn("Kayıt ol",()=>go("signUp"));btn("Şimdi eşitle",()=>go());
+  el("small","Claude sayfasında dış bağlantı kapalıdır; dosyayı kendi sitene yükleyince çalışır.");
+}
+function getDeck(name){let d=decks.find(x=>x.name===name);if(!d)decks.push(d={name,cards:[],best:0});return d}
+function parseRows(t,sep){
+  const rows=[];let row=[],v="",q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c=='"'){if(t[i+1]=='"'){v+='"';i++}else q=false}else v+=c}
+    else if(c=='"'&&!v)q=true;
+    else if(c==sep){row.push(v);v=""}
+    else if(c=="\n"){row.push(v);rows.push(row);row=[];v=""}
+    else if(c!="\r")v+=c}
+  row.push(v);rows.push(row);return rows;
+}
+function plain(s){
+  s=s.replace(/\[sound:[^\]]*\]/g,"").replace(/<br\s*\/?>|<\/(div|p)>/gi," ").replace(/\{\{c\d+::(.*?)(::.*?)?\}\}/g,"$1");
+  return new DOMParser().parseFromString(s,"text/html").body.textContent.replace(/\s+/g," ").trim();
+}
+function importText(text,fallback,target){
+  text=text.replace(/^\uFEFF/,"");
+  const head={};
+  while(text.startsWith("#")){const n=text.indexOf("\n"),line=n<0?text:text.slice(0,n);const [k,v=""]=line.slice(1).split(":");head[k.trim().toLowerCase()]=v.trim();text=n<0?"":text.slice(n+1)}
+  const names={tab:"\t",comma:",",semicolon:";",pipe:"|",space:" ",colon:":"};
+  const sep=names[(head.separator||"").toLowerCase()]||head.separator||(text.includes("\t")?"\t":text.includes(";")?";":",");
+  const col=k=>(+head[k+" column"]||0)-1;
+  const dc=col("deck"),meta=[dc,col("notetype"),col("tags"),col("guid")];
+  let added=0,skipped=0;
+  for(const r of parseRows(text,sep)){
+    if(r.every(x=>!x.trim()))continue;
+    const [front,back,ex]=r.filter((_,i)=>!meta.includes(i)).map(plain);
+    const d=(dc>=0&&r[dc])||head.deck||fallback;
+    if(!front||!back){skipped++;continue}
+    const deck=target||getDeck(d);
+    if(deck.cards.some(c=>c[0]===front&&c[1]===back)){skipped++;continue}
+    const card=[front,back];if(ex)card[7]=ex;deck.cards.push(card);added++;
+  }
+  return {added,skipped};
+}
+
+function deck(d,tab="Oyna"){
+  if(d.virtual)return home();
+  clear(d.name);
+  const t=el("div","",app,{className:"tabs"});btn("‹",()=>home(),t);
+  for(const n of ["Oyna","Kartlar","Skor","Ayar"])btn(n,()=>deck(d,n),t).className=n===tab?"on":"";
+  if(tab==="Oyna"){
+    if(!d.cards.length)return el("p","Kartlar sekmesinden kart ekle.");
+    const g=el("div","",app,{className:"grid"});
+    const modes=[["🎯 Akıllı tekrar",()=>quiz(d)],["🔠 Çoktan seçmeli",()=>quiz(d,"choice")],["👁 Bak ve hatırla",()=>peek(d)],["🖼 Görselden bul",()=>quiz(d,"visual")],["👂 Dinle ve yaz",()=>quiz(d,"listen")],["🐉 Zor kartlar",()=>quiz(d,"boss")],["🧩 Eşleştirme",()=>match(d)],["🃏 Kart çevir",()=>flip(d,mix(d.cards),0)],["✏️ Boşluk doldur",()=>drill(d,"cloze")],["🔀 Cümle diz",()=>drill(d,"order")],["👯 Karışan ikizler",()=>quiz(d,"twins")],["⏱ 60 saniye",()=>race(d)]];
+    modes.forEach(([n,f])=>btn(n,f,g));
+  }else if(tab==="Kartlar"){
+    const a=el("input","",app,{placeholder:"Ön yüz"}),b=el("input","",app,{placeholder:"Arka yüz"});
+    btn("Kartı ekle",()=>{if(!a.value.trim()||!b.value.trim())return;d.cards.push([a.value.trim(),b.value.trim()]);save();deck(d,tab)});
+    const sel=new Set(),bar=el("div","",app,{className:"grid"}),list=el("div","",app,{className:"list"});
+    const all=btn("Tümünü seç",()=>{const on=sel.size<d.cards.length;d.cards.forEach(c=>on?sel.add(c):sel.delete(c));draw()},bar);
+    const del=btn("",()=>{if(!sel.size)return;if(!del.dataset.sure){del.dataset.sure=1;return del.textContent=`${sel.size} kart silinsin mi?`}d.cards=d.cards.filter(c=>!sel.has(c));save();deck(d,tab)},bar);
+    const count=()=>{del.textContent=`Seçilenleri sil (${sel.size})`;delete del.dataset.sure};
+    function draw(){list.innerHTML="";count();d.cards.forEach(c=>{const r=el("div","",list,{className:"card"});
+      const x=el("input","",r,{type:"checkbox",checked:sel.has(c)});x.onchange=()=>{x.checked?sel.add(c):sel.delete(c);count()};
+      el("span",`${c[0]}: ${c[1]}`,r);btn("🖼",()=>edit(d,c),r);
+      const k=btn("Sil",()=>{if(k.textContent==="Sil")return k.textContent="Emin misin?";d.cards.splice(d.cards.indexOf(c),1);save();deck(d,tab)},r)})}
+    draw();
+  }else if(tab==="Skor"){
+    const list=el("div","",app,{className:"list"}),h=d.history||[];
+    if(!h.length)el("p","Henüz tur oynamadın.",list);
+    h.slice().reverse().forEach(([t,sc,ok,n])=>el("p",`${new Date(t).toLocaleString("tr-TR",{dateStyle:"short",timeStyle:"short"})}: ${sc} puan, ${ok}/${n}${sc===d.best?" 🏆":""}`,list));
+  }else{
+    el("small","Kaç turdan sonra şıklar kalksın? (0: hemen)");
+    const num=el("input","",app,{type:"number",min:0,value:d.after??2});
+    num.onchange=()=>{d.after=Math.max(0,Math.floor(+num.value)||0);save()};
+    btn(d.rev?"Yön: arka → ön":"Yön: ön → arka",()=>{d.rev=!d.rev;save();deck(d,tab)});
+    el("small","Bu desteye .txt ekle");
+    const f=el("input","",app,{type:"file",accept:".txt,.tsv,text/plain"}),out=el("p");
+    f.onchange=async()=>{if(!f.files[0])return;try{const r=importText(await f.files[0].text(),d.name,d);save();out.textContent=`${r.added} kart eklendi, ${r.skipped} satır atlandı.`}catch(e){out.textContent="Dosya okunamadı."}};
+    const x=btn("Desteyi sil",()=>{if(x.textContent==="Desteyi sil")return x.textContent="Silmek için tekrar dokun";decks.splice(decks.indexOf(d),1);save();home()});
+  }
+}
+function visual(c,p=app){if(c[6])el("img","",p,{src:c[6],className:"pic",alt:""});if(c[5])el("p",c[5],p,{className:"big"})}
+function edit(d,c){
+  clear(c[0]);btn("‹ Kartlar",()=>deck(d,"Kartlar"));el("p",c[1]);
+  el("small","Örnek cümle: kendinle ilgili bir İngilizce cümle kur.");
+  const ex=el("input","",app,{value:c[7]||"",placeholder:"I eat an apple every morning."});
+  el("small","Emoji veya komik bir çağrışım yaz. Ne kadar tuhaf, o kadar akılda kalır.");
+  const note=el("input","",app,{value:c[5]||"",placeholder:"🍎 Dev bir elma evime düştü"});
+  el("small","Fotoğraf ekle");
+  const f=el("input","",app,{type:"file",accept:"image/*"}),view=el("div");visual(c,view);
+  f.onchange=async()=>{try{const im=await createImageBitmap(f.files[0]),k=Math.min(1,300/Math.max(im.width,im.height)),cv=document.createElement("canvas");
+    cv.width=im.width*k;cv.height=im.height*k;cv.getContext("2d").drawImage(im,0,0,cv.width,cv.height);
+    c[6]=cv.toDataURL("image/jpeg",.7);save();view.innerHTML="";visual(c,view)}catch(e){view.textContent="Görsel açılamadı."}};
+  btn("Kaydet",()=>{c[5]=note.value.trim();c[7]=ex.value.trim();save();deck(d,"Kartlar")});
+  btn("Görseli kaldır",()=>{c[6]=null;save();edit(d,c)});
+}
+function peek(d){
+  clear();btn("‹ "+d.name,()=>deck(d));el("p","Kelimeleri gözünde canlandır, sonra sınan.");
+  const set=mix(d.cards).slice(0,4),list=el("div","",app,{className:"list"});
+  set.forEach(c=>{visual(c,list);el("p",`${c[0]}: ${c[1]}`,list,{className:"big"})});
+  btn("Hazırım",()=>quiz(d,"choice",set));
+}
+function drill(d,kind){
+  const key=c=>c[0].replace(/^to /i,""),re=c=>new RegExp("(?<![a-z])"+key(c).replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?![a-z])","i");
+  const set=mix(d.cards.filter(c=>c[7]&&(kind==="cloze"?re(c).test(c[7]):c[7].trim().split(/\s+/).length>2))).slice(0,8);
+  let i=0,ok=0;
+  (function next(){
+    clear();btn("‹ "+d.name,()=>deck(d));
+    if(!set.length)return el("p","Kartlarda 🖼 ile örnek cümle ekle. Boşluk için cümlede kelime aynen geçmeli, dizme için en az 3 sözcük olmalı.");
+    if(i===set.length)return face("Tur bitti",`${ok}/${i}`);
+    const c=set[i];
+    const done=good=>{if(good)ok++;i++;el("p",(good?"Doğru! ":"Doğrusu: ")+c[7]);btn("Devam",next)};
+    if(kind==="cloze"){
+      face(c[1],c[7].replace(re(c),"_____"));
+      const inp=el("input","",app,{placeholder:"Eksik kelime",autocapitalize:"off"});
+      const b=btn("Kontrol et",()=>{if(!inp.value.trim())return;b.disabled=inp.disabled=true;done(norm(inp.value)===norm(key(c)))});
+    }else{
+      el("p","Cümleyi diz: "+c[1]);
+      const words=c[7].trim().split(/\s+/),line=el("p","",app,{className:"big"}),g=el("div","",app,{className:"grid"}),got=[];
+      mix(words).forEach(w=>{const b=btn(w,()=>{b.disabled=true;got.push(w);line.textContent=got.join(" ");if(got.length===words.length)done(got.join(" ")===words.join(" "))},g)});
+      btn("Baştan",()=>next());
+    }
+  })();
+}
+function race(d){
+  const backs=[...new Set(d.cards.map(c=>c[1]))];
+  clear();btn("‹ "+d.name,()=>deck(d));
+  if(backs.length<4)return el("p","Yarış için 4 farklı kart gerekir.");
+  const info=el("p"),area=el("div"),end=Date.now()+60000;let score=0;
+  const left=()=>Math.max(0,Math.ceil((end-Date.now())/1000));
+  const show=()=>info.textContent=`⏱ ${left()} sn, ${score} doğru, rekor ${d.race||0}`;
+  function ask(){area.innerHTML="";const c=mix(d.cards)[0];el("p",c[0],area,{className:"big"});
+    mix([c[1],...mix(backs.filter(x=>x!==c[1])).slice(0,3)]).forEach(t=>btn(t,()=>{if(!left())return;if(t===c[1])score++;else score=Math.max(0,score-1);show();ask()},area))}
+  const timer=setInterval(()=>{if(!info.isConnected)return clearInterval(timer);show();
+    if(!left()){clearInterval(timer);d.race=Math.max(d.race||0,score);save();show();area.innerHTML="";btn("Yeniden",()=>race(d),area)}},250);
+  show();ask();
+}
+function report(){
+  clear("Haftalık rapor");btn("‹ Desteler",()=>home());
+  const all=decks.flatMap(d=>d.cards),week=[0,1,2,3,4,5,6].reduce((t,n)=>t+(meta.days[day(n)]||0),0);
+  el("p",`Son 7 günde ${week} cevap. Oturan kelime: ${all.filter(c=>c[3]>=3).length}/${all.length}.`);
+  el("h2","En çok zorlayanlar");
+  all.filter(c=>c[2]>0).sort((a,b)=>b[2]-a[2]).slice(0,5).forEach(c=>el("p",`${c[0]}: ${c[1]}`));
+}
+function match(d){
+  clear();btn("‹ "+d.name,()=>deck(d));
+  const pick=[],seen=new Set();
+  for(const c of mix(d.cards))if(pick.length<6&&!seen.has(c[0])&&!seen.has(c[1])){pick.push(c);seen.add(c[0]).add(c[1])}
+  const info=el("p","Çiftleri eşleştir"),g=el("div","",app,{className:"grid"}),t0=Date.now();let first,left=pick.length;
+  mix(pick.flatMap((c,i)=>[[c[0],i],[c[1],i]])).forEach(([text,i])=>{const b=btn(text,()=>{
+    if(!first){first=[b,i];b.className="on";return}
+    const [o,j]=first;if(o===b)return;first=null;o.className="";
+    if(i===j){o.disabled=b.disabled=true;o.className=b.className="ok";
+      if(!--left){info.textContent=`Hepsi tamam: ${Math.round((Date.now()-t0)/1000)} saniye`;btn("Yeni tur",()=>match(d))}}
+    else info.textContent="Olmadı, tekrar dene";
+  },g)});
+}
+function face(label,word){const w=el("div","",app,{className:"word"});el("span",label,w);el("b",word,w)}
+function flip(d,cards,i){
+  clear();btn("‹ "+d.name,()=>deck(d));
+  if(i>=cards.length){face("Tur bitti","🎉");return}
+  const [f,b]=cards[i];face(`Kart ${i+1}/${cards.length}`,f);
+  const show=btn("Cevabı göster",()=>{show.remove();el("h2",b);
+    btn("Bildim",()=>flip(d,cards,i+1));
+    btn("Tekrar sor",()=>flip(d,[...cards,cards[i]],i+1))});
+}
+const norm=t=>t.replace(/\([^)]*\)/g,"").replace(/[İIı]/g,"i").toLowerCase().replace(/[.!?…]/g,"").replace(/\s+/g," ").trim();
+function speak(t){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang="en-US";speechSynthesis.speak(u)}
+function quiz(d,mode,only){
+  const listen=mode==="listen",Q=d.rev&&!listen?1:0,A=1-Q;
+  const due=c=>!c[4]||c[4]<=Date.now()?1:0;
+  let pool=only||d.cards;
+  if(mode==="visual")pool=pool.filter(c=>c[5]||c[6]);
+  if(mode==="boss")pool=pool.filter(c=>c[2]>0);
+  if(mode==="twins")pool=pool.filter(c=>c[8]&&c[8]!==c[A]);
+  if(mode==="twins"&&!pool.length){clear();btn("‹ "+d.name,()=>deck(d));el("p","Henüz karıştırdığın çift yok. Çoktan seçmelide yanlışların burada birikir.");return}
+  if(!pool.length){clear();btn("‹ "+d.name,()=>deck(d));el("p",mode==="boss"?"Henüz zor kartın yok.":"Önce Kartlar sekmesinde 🖼 ile görsel veya emoji ekle.");return}
+  const round=mix(pool).sort((x,y)=>due(y)-due(x)||(y[2]||0)-(x[2]||0)).slice(0,10);
+  const choices=new Set(d.cards.map(c=>c[A])).size>3;
+    let i=0,score=0,streak=0,right=0,lives=3;
+  (function next(){
+    clear();btn("‹ "+d.name,()=>deck(d));
+    if(i===round.length||!lives){
+      d.plays=(d.plays||0)+1;d.best=Math.max(d.best||0,score);
+      (d.history=d.history||[]).push([Date.now(),score,right,i]);d.history=d.history.slice(-50);save();
+      face(lives?"Tur bitti":"Canların bitti",score+" puan");el("p",`${right}/${i} doğru. En yüksek puanın: ${d.best}`);
+      btn("Yeniden oyna",()=>quiz(d,mode,only));return}
+    const c=round[i],typed=mode!=="twins"&&(listen||!choices||mode!=="choice"&&mode!=="visual"&&((d.plays||0)>=(d.after??2)||(c[3]||0)>=3)),t0=Date.now();
+    el("small",`${"❤️".repeat(lives)} Soru ${i+1}/${round.length}, puan ${score}, seri ${streak}`);
+    if(mode==="visual"){el("p","Bu görsel hangisi?");visual(c)}
+    else face(listen?"Duyduğunun anlamını yaz":typed?"Karşılığını yaz":"Bu ne demek?",listen?"👂":c[Q]);
+    if(listen)speak(c[0]);
+    if(listen||!d.rev&&mode!=="visual")btn("🔊 Dinle",()=>speak(c[0]));
+    const answers=d.cards.filter(x=>x[Q]===c[Q]).map(x=>x[A]);
+    const box=el("div");if(!typed)box.className="grid";
+    function result(ok,pts){
+      [...box.querySelectorAll("button,input")].forEach(x=>x.disabled=true);
+      const before={score,streak,lives,miss:c[2]||0,box:c[3]||0};
+      if(ok&&Date.now()-t0<5000)pts+=5;
+      const place=n=>{c[3]=n;c[4]=Date.now()+[0,1,2,4,8,16][n]*864e5};
+      place(ok?Math.min(before.box+1,5):0);meta.days[day()]=(meta.days[day()]||0)+1;
+      if(ok){streak++;right++;score+=pts+streak*2;c[2]=Math.max(0,before.miss-1)}
+      else{streak=0;lives--;c[2]=before.miss+1}
+      save();el("p",ok?"Doğru!":"Doğrusu: "+answers.join(" / "),box);
+      if(listen)el("p",c[0],box);if(mode!=="visual")visual(c,box);
+      if(!ok&&typed){const fix=btn("Aslında doğru bildim",()=>{fix.remove();lives=before.lives;streak=before.streak+1;score=before.score+pts+streak*2;right++;c[2]=before.miss;place(Math.min(before.box+1,5));save()},box)}
+      i++;btn("Devam",next,box);
+    }
+    if(typed){
+      const inp=el("input","",box,{placeholder:"Cevabın",autocomplete:"off",autocapitalize:"off"});
+      const check=()=>{const v=norm(inp.value);if(!v||inp.disabled)return;
+        result(answers.some(a=>[a,...a.split(/[,;\/]/)].some(p=>norm(p)===v)),20)};
+      inp.onkeydown=e=>{if(e.key==="Enter")check()};
+      btn("Kontrol et",check,box);
+      const hint=btn("İpucu",()=>{hint.textContent=`${answers[0][0]}… (${answers[0].length} karakter)`},box);
+      btn("Bilmiyorum",()=>result(false,0),box);
+    }else{
+      const wrong=mode==="twins"?[c[8]]:mix([...new Set(d.cards.map(x=>x[A]))].filter(x=>!answers.includes(x))).slice(0,3);
+      mix([c[A],...wrong]).forEach(t=>{const o=btn(t,()=>{
+        const ok=t===c[A];if(!ok){c[8]=t;o.className="bad";o.textContent="✗ "+t}
+        [...box.children].forEach(x=>{if(x.textContent===c[A]){x.className="ok";x.textContent="✓ "+c[A]}});
+        result(ok,8)},box)});
+    }
+  })();
+}
+load().then(()=>{home();try{if(client())sync().then(ok=>ok&&home()).catch(()=>{})}catch(e){}});
+</script>
+</body>
+</html>
